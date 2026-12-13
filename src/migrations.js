@@ -101,6 +101,39 @@ const MIGRATIONS = [
       CREATE INDEX test_step_results_run_idx ON test_step_results(test_run_id);
     `,
   },
+  {
+    id: 2,
+    name: 'ai suggestions and sprint summary',
+    sql: `
+      -- AI output is stored as a suggestion and only applied when a person accepts it.
+      CREATE TABLE ai_suggestions (
+        id              SERIAL PRIMARY KEY,
+        project_id      INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        kind            VARCHAR(20) NOT NULL
+                        CHECK (kind IN ('test_case_draft','sprint_summary','priority')),
+        requirement_id  INTEGER REFERENCES requirements(id) ON DELETE CASCADE,
+        sprint_id       INTEGER REFERENCES sprints(id) ON DELETE CASCADE,
+        payload         JSONB NOT NULL,
+        status          VARCHAR(10) NOT NULL DEFAULT 'pending'
+                        CHECK (status IN ('pending','accepted','rejected')),
+        model           VARCHAR(200) NOT NULL DEFAULT '',
+        created_by_role VARCHAR(10) NOT NULL,
+        decided_by_role VARCHAR(10),
+        decided_at      TIMESTAMPTZ,
+        result          JSONB,
+        created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+        CHECK (kind <> 'sprint_summary' OR sprint_id IS NOT NULL),
+        CHECK (kind = 'sprint_summary' OR requirement_id IS NOT NULL)
+      );
+      CREATE INDEX ai_suggestions_project_idx ON ai_suggestions(project_id, status, created_at DESC);
+      CREATE INDEX ai_suggestions_requirement_idx ON ai_suggestions(requirement_id);
+      CREATE INDEX ai_suggestions_sprint_idx ON ai_suggestions(sprint_id);
+
+      ALTER TABLE sprints
+        ADD COLUMN summary            TEXT NOT NULL DEFAULT '',
+        ADD COLUMN summary_updated_at TIMESTAMPTZ;
+    `,
+  },
 ];
 
 const LOCK_KEY = 413_000_001;

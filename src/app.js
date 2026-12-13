@@ -55,6 +55,15 @@ function createApp(state, log = console) {
     return state.pool;
   };
 
+  /** AI client from state (null/disabled when VK_LLM_* is not configured). */
+  const getAi = (required = true) => {
+    const ai = state.ai && state.ai.enabled ? state.ai : null;
+    if (!ai && required) {
+      throw new HttpError(503, 'AI assistant is not enabled for this service (VibeHub AI gateway is off)');
+    }
+    return ai;
+  };
+
   const api = express.Router();
   api.use(express.json({ limit: '100kb' }));
   api.use(roleMiddleware);
@@ -72,6 +81,7 @@ function createApp(state, log = console) {
       requirement_statuses: Object.values(REQUIREMENT_STATUS),
       test_statuses: Object.values(TEST_STATUS),
       database: Boolean(state.pool),
+      ai: { enabled: Boolean(getAi(false)) },
     });
   });
 
@@ -79,6 +89,7 @@ function createApp(state, log = console) {
   api.use(require('./routes/requirements')(getDb));
   api.use(require('./routes/tests')(getDb));
   api.use(require('./routes/sprints')(getDb));
+  api.use(require('./routes/ai')(getDb, getAi));
   api.use((_req, _res, next) => next(new HttpError(404, 'Not found')));
 
   app.use('/api', api);

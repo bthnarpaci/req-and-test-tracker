@@ -117,6 +117,86 @@ function openForm(title, fields, onSubmit, { submitLabel = 'Save', extra } = {})
 
 const PRIORITY_OPTIONS = () => state.meta.priorities.map((p) => [p, p]);
 
+// ---------- AI assistant (suggestions are applied only after a person accepts them) ----------
+const aiEnabled = () => Boolean(state.meta && state.meta.ai && state.meta.ai.enabled);
+const AI_KIND_PERM = { test_case_draft: 'testcase:write', sprint_summary: 'sprint:write', priority: 'requirement:write' };
+
+/** Button that calls an AI endpoint, shows progress, and re-renders when done. */
+function aiButton(label, run) {
+  const btn = h('button', { class: 'btn ai' }, `✨ ${label}`);
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    btn.textContent = '✨ Thinking…';
+    state.aiBusy = true;
+    try {
+      const out = await run();
+      toast(Array.isArray(out) && out.length === 0 ? 'AI suggested no changes' : 'AI suggestion ready: review it below');
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      state.aiBusy = false;
+      await render();
+    }
+  });
+  return btn;
+}
+
+function decide(s, action, payload) {
+  return api('POST', `/ai/suggestions/${s.id}/${action}`, payload === undefined ? undefined : { payload });
+}
+
+/** Accept / Edit & accept / Reject buttons for one suggestion (only for the role that owns its kind). */
+function aiActions(s, editForm) {
+  if (!can(AI_KIND_PERM[s.kind])) return h('span', { class: 'muted' }, 'Waiting for review');
+  const run = (fn, msg) => async () => {
+    try {
+      await fn();
+      toast(msg);
+    } catch (err) {
+      toast(err.message, true);
+    }
+    await render();
+  };
+  return h('div', { class: 'actions' },
+    h('button', { class: 'btn small primary', onclick: run(() => decide(s, 'accept'), 'Accepted') }, 'Accept'),
+    editForm ? h('button', { class: 'btn small', onclick: () => editForm(s) }, 'Edit & accept') : null,
+    h('button', { class: 'btn small danger', onclick: run(() => decide(s, 'reject'), 'Rejected') }, 'Reject'));
+}
+
+const aiNote = () => h('div', { class: 'muted small' },
+  'AI suggestion — review it before accepting; nothing changes until you accept.');
+
+const parseStepLines = (text) => text.split('\n').map((l) => l.trim()).filter(Boolean).map((line) => {
+  const [action, ...rest] = line.split('|');
+  return { action: action.trim(), expected_result: rest.join('|').trim() };
+});
+
+function editDraftForm(s) {
+  const stepsInput = h('textarea', { rows: 8 });
+  stepsInput.value = s.payload.steps.map((x) => `${x.action} | ${x.expected_result}`).join('\n');
+  openForm('Edit AI test case draft', [
+    { name: 'title', label: 'Title', required: true, value: s.payload.title },
+    { name: 'description', label: 'Description / preconditions', type: 'textarea', value: s.payload.description },
+  ], (v) => decide(s, 'accept', { ...v, steps: parseStepLines(stepsInput.value) }),
+  { submitLabel: 'Accept', extra: h('div', { class: 'field' }, h('label', null, 'Steps (one per line: action | expected result)'), stepsInput) });
+}
+
+function editSummaryForm(s) {
+  const risks = h('textarea', { rows: 4 });
+  risks.value = (s.payload.risks || []).join('\n');
+  openForm('Edit AI sprint summary', [
+    { name: 'summary', label: 'Summary', type: 'textarea', required: true, value: s.payload.summary, max: 4000 },
+  ], (v) => decide(s, 'accept', { summary: v.summary, risks: risks.value.split('\n').map((x) => x.trim()).filter(Boolean) }),
+  { submitLabel: 'Accept', extra: h('div', { class: 'field' }, h('label', null, 'Risks (one per line)'), risks) });
+}
+
+function draftCard(s) {
+  return h('div', { class: 'card ai-card' },
+    h('div', { class: 'page-head' }, h('strong', null, s.payload.title), aiActions(s, editDraftForm)),
+    s.payload.description ? h('div', { class: 'muted pre' }, s.payload.description) : null,
+    h('ol', null, s.payload.steps.map((x) => h('li', null, x.action, x.expected_result ? h('span', { class: 'muted' }, ` → ${x.expected_result}`) : null))));
+}
+
 // ---------- projects sidebar ----------
 async function loadProjects() {
   const archived = $('#show-archived').checked ? '?include_archived=1' : '';
@@ -320,10 +400,26 @@ async function renderRequirements(project) {
     h('td', null, badge(r.status)),
     h('td', null, `${r.tests.passed}/${r.tests.total} passed`, r.tests.failed ? ` · ${r.tests.failed} failed` : '')));
 
+  const prioritySuggestions = aiEnabled()
+    ? await api('GET', `/projects/${project.id}/ai/suggestions?kind=priority`)
+    : [];
+  const priorityPanel = prioritySuggestions.length ? h('div', { class: 'panel ai-panel' },
+    h('h3', null, `AI priority suggestions (${prioritySuggestions.length} pending)`), aiNote(),
+    h('table', null, h('tbody', null, prioritySuggestions.map((s) => h('tr', null,
+      h('td', null, h('a', { href: `#/p/${project.id}/req/${s.requirement_id}` }, `REQ-${s.requirement_id} ${s.requirement_title || ''}`)),
+      h('td', null, prio(s.payload.current), ' → ', prio(s.payload.priority)),
+      h('td', { class: 'muted' }, s.payload.reason),
+      h('td', null, aiActions(s))))))) : null;
+
   return h('div', null,
     h('div', { class: 'page-head' }, h('h2', null, `Requirements (${requirements.length})`),
-      can('requirement:write') && !project.archived
-        ? h('button', { class: 'btn primary', disabled: epics.length === 0, onclick: () => requirementForm(project, epics, null, filters.epic_id) }, '+ New requirement') : null),
+      h('div', { class: 'actions' },
+        aiEnabled() && can('requirement:write') && !project.archived && requirements.length
+          ? aiButton('Suggest priorities', () => api('POST', `/projects/${project.id}/ai/priority-suggestions`,
+            filters.epic_id ? { epic_id: Number(filters.epic_id) } : {})) : null,
+        can('requirement:write') && !project.archived
+          ? h('button', { class: 'btn primary', disabled: epics.length === 0, onclick: () => requirementForm(project, epics, null, filters.epic_id) }, '+ New requirement') : null)),
+    priorityPanel,
     bar,
     requirements.length
       ? h('table', null, h('thead', null, h('tr', null, ['ID', 'Requirement', 'Epic', 'Priority', 'Sprint', 'Status', 'Tests'].map((t) => h('th', null, t)))), h('tbody', null, rows))
@@ -354,6 +450,9 @@ async function renderRequirementDetail(project, id) {
     api('GET', `/projects/${project.id}/sprints`),
   ]);
   const epics = await api('GET', `/projects/${project.id}/epics`);
+  const drafts = aiEnabled()
+    ? await api('GET', `/projects/${project.id}/ai/suggestions?kind=test_case_draft&requirement_id=${r.id}`)
+    : [];
   const openSprints = sprints.filter((s) => s.state !== 'completed');
 
   const sprintControl = can('sprint:scope') ? h('div', { class: 'actions' },
@@ -396,8 +495,13 @@ async function renderRequirementDetail(project, id) {
         h('dt', null, 'Tests'), h('dd', null, `${r.tests.passed} passed · ${r.tests.failed} failed · ${r.tests.notRun} not run`),
         h('dt', null, 'Updated'), h('dd', null, fmtDate(r.updated_at)))),
     h('div', { class: 'page-head' }, h('h2', null, 'Linked test cases'),
-      can('testcase:write') && !project.archived
-        ? h('button', { class: 'btn primary', onclick: () => testCaseForm(project, r.id, (c) => { location.hash = `#/p/${project.id}/test/${c.id}`; }) }, '+ New test case') : null),
+      h('div', { class: 'actions' },
+        aiEnabled() && can('testcase:write') && !project.archived
+          ? aiButton('Draft tests with AI', () => api('POST', `/requirements/${r.id}/ai/test-case-drafts`)) : null,
+        can('testcase:write') && !project.archived
+          ? h('button', { class: 'btn primary', onclick: () => testCaseForm(project, r.id, (c) => { location.hash = `#/p/${project.id}/test/${c.id}`; }) }, '+ New test case') : null)),
+    drafts.length ? h('div', { class: 'panel ai-panel' },
+      h('h3', null, `AI test case drafts (${drafts.length} pending)`), aiNote(), drafts.map(draftCard)) : null,
     tests.length
       ? h('table', null, h('thead', null, h('tr', null, ['ID', 'Test case', 'Steps', 'Status', 'Last run'].map((t) => h('th', null, t)))), h('tbody', null, tests))
       : h('div', { class: 'panel empty' }, 'No tests linked yet — status stays "Waiting for Tests".'));
@@ -636,6 +740,10 @@ async function renderBoard(project, sprintId) {
         },
       }, 'Remove from sprint') : null))));
 
+  const pendingSummaries = aiEnabled()
+    ? await api('GET', `/projects/${project.id}/ai/suggestions?kind=sprint_summary&sprint_id=${s.id}`)
+    : [];
+
   return h('div', null,
     h('p', null, h('a', { href: `#/p/${project.id}/sprints` }, '← Sprints')),
     h('div', { class: 'panel' },
@@ -643,8 +751,19 @@ async function renderBoard(project, sprintId) {
         h('div', null, h('h2', null, s.name, ' '), h('div', { class: 'muted' }, `${fmtDay(s.start_date)} → ${fmtDay(s.end_date)}`),
           s.goal ? h('div', { class: 'pre' }, s.goal) : null),
         h('div', { class: 'actions' }, sprintBadge(s.state),
+          aiEnabled() && can('sprint:write') && board.summary.total
+            ? aiButton('AI sprint summary', () => api('POST', `/sprints/${s.id}/ai/summary`)) : null,
           can('sprint:write') ? h('button', { class: 'btn', onclick: () => sprintForm(project, s) }, 'Edit / change state') : null)),
-      summaryBlock(board.summary)),
+      summaryBlock(board.summary),
+      s.summary ? h('div', { class: 'sprint-summary' },
+        h('h3', null, 'Sprint summary ', h('span', { class: 'muted small' }, `(AI-assisted, accepted ${fmtDate(s.summary_updated_at)})`)),
+        h('div', { class: 'pre' }, s.summary)) : null),
+    pendingSummaries.map((p) => h('div', { class: 'panel ai-panel' },
+      h('div', { class: 'page-head' }, h('h3', null, 'AI sprint summary (pending)'), aiActions(p, editSummaryForm)),
+      aiNote(),
+      h('p', { class: 'pre' }, p.payload.summary),
+      p.payload.risks && p.payload.risks.length
+        ? h('div', null, h('strong', null, 'Risks'), h('ul', null, p.payload.risks.map((x) => h('li', null, x)))) : null)),
     addControl ? h('div', { class: 'filters' }, addControl) : null,
     h('div', { class: 'board' }, columns));
 }
@@ -657,7 +776,7 @@ function markFresh() {
 }
 
 function userIsBusy() {
-  if ($('#dialog').open) return true;
+  if (state.aiBusy || $('#dialog').open) return true;
   const a = document.activeElement;
   return Boolean(a && ['INPUT', 'TEXTAREA', 'SELECT'].includes(a.tagName));
 }

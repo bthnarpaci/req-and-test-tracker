@@ -4,10 +4,21 @@ const { loadConfig } = require('./config');
 const { createPool } = require('./db');
 const { migrate } = require('./migrations');
 const { createApp } = require('./app');
+const { loadAiConfig, createAiClient } = require('./ai/client');
 
 const config = loadConfig();
 const log = console;
-const state = { pool: createPool(config, log), migrated: false, draining: false };
+const aiConfig = loadAiConfig();
+const state = {
+  pool: createPool(config, log),
+  ai: createAiClient(aiConfig, { log }),
+  migrated: false,
+  draining: false,
+};
+// Never log the key — only whether AI is on and which model was picked.
+log.info(aiConfig.enabled
+  ? `[startup] AI assistant enabled (model ${aiConfig.model})`
+  : '[startup] AI assistant disabled (VK_LLM_* not set): AI features are hidden');
 
 if (!state.pool) {
   log.warn('[startup] DATABASE_URL is not set: /readyz will report not ready and the API returns 503. ' +

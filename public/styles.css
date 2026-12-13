@@ -119,6 +119,16 @@ dialog::backdrop { background: rgba(15, 20, 35, .45); }
 .step-row .num { font-weight: 600; color: var(--muted); padding-top: 8px; }
 .radio-group { display: flex; gap: 8px; padding-top: 6px; }
 
+/* AI assistant */
+.btn.ai { border-color: #c7b8f5; color: #5b3cc4; background: #f6f2ff; }
+.btn.ai:hover { border-color: #5b3cc4; }
+.ai-panel { border-color: #c7b8f5; background: #fbf9ff; }
+.ai-panel h3 { margin-top: 0; }
+.ai-card { border-color: #e2d9fb; }
+.ai-card ol { margin: 6px 0 0; padding-left: 20px; }
+.sprint-summary { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 8px; }
+.small { font-size: 12px; }
+
 .toast { position: fixed; bottom: 20px; right: 20px; background: #141a2a; color: #fff; padding: 10px 16px; border-radius: 8px; max-width: 420px; }
 .toast.error { background: var(--bad); }
 

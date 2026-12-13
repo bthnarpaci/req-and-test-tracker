@@ -94,7 +94,10 @@ module.exports = function projectRoutes(getDb) {
           (SELECT coalesce(max(tr.id), 0)::text || '/' || count(*) FROM test_runs tr
               JOIN test_cases t ON t.id = tr.test_case_id
               JOIN requirements r ON r.id = t.requirement_id
-              JOIN epics e ON e.id = r.epic_id WHERE e.project_id = $1)
+              JOIN epics e ON e.id = r.epic_id WHERE e.project_id = $1),
+          (SELECT coalesce(max(id), 0)::text || '/' || count(*) FILTER (WHERE status = 'pending')
+              || '/' || coalesce(max(decided_at)::text, '')
+             FROM ai_suggestions WHERE project_id = $1)
         ) AS version`,
       [id],
     );
