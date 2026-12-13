@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
-# Base image pinned by version AND digest (node 22.14.0 on Alpine 3.21).
-ARG NODE_IMAGE=node:22.14.0-alpine3.21@sha256:9bef0ef1e268f60627da9ba7d7605e8831d5b56ad07487d24d1aa386336d1944
+# Base image pinned by version AND digest (Node 22 LTS 22.24.0 on Alpine 3.25).
+# Refresh tag + digest together when the image scan reports fixable findings.
+ARG NODE_IMAGE=node:22.24.0-alpine3.25@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498
 
 # ---- deps: production dependencies from the lock file only ----
 FROM ${NODE_IMAGE} AS deps
@@ -14,6 +15,14 @@ FROM ${NODE_IMAGE} AS runtime
 ENV NODE_ENV=production \
     PORT=8080 \
     NODE_OPTIONS=--max-old-space-size=96
+
+# The runtime only runs `node`. Remove the package managers the base image bundles
+# (npm/npx, corepack, yarn): they are unused here and carry their own dependency trees
+# (tar, cross-spawn, sigstore, ...), which is where the image's npm-level CVEs live.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+           /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+           /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-v*
+
 WORKDIR /app
 
 # The official image ships an unprivileged "node" user (UID/GID 1000).
