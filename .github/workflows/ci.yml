@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TRIVY_IMAGE: aquasec/trivy:0.58.1@sha256:ab70a02200597efa04748f210f793936eb647cbcdb0ea69cc30b226d6f5a22c7
+
+jobs:
+  test:
+    name: Unit + integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16.6-alpine@sha256:1d04b9ba1d4996401f2552b51beda8187f175c0645c091e4781134fc9c9a3eef
+        env:
+          POSTGRES_USER: tracker
+          POSTGRES_DB: tracker_test
+          # Throwaway CI container reachable only from this job: no password needed.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U tracker -d tracker_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Syntax check
+        run: |
+          for f in $(git ls-files 'src/*.js' 'src/**/*.js' 'public/*.js'); do node --check "$f"; done
+      - name: Tests
+        env:
+          TEST_DATABASE_URL: postgres://tracker@localhost:5432/tracker_test
+        run: npm test
+
+  security:
+    name: Security checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: npm audit (production dependencies)
+        run: npm audit --omit=dev --audit-level=high
+      - name: Trivy filesystem scan (dependencies, secrets, Dockerfile misconfig)
+        run: |
+          docker run --rm -v "$PWD:/src:ro" "$TRIVY_IMAGE" fs \
+            --scanners vuln,secret,misconfig \
+            --severity HIGH,CRITICAL --exit-code 1 --no-progress /src
+
+  image:
+    name: Docker image build + scan
+    runs-on: ubuntu-latest
+    needs: [test, security]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t tracker:ci .
+      - name: Image runs as non-root
+        run: |
+          user=$(docker inspect --format '{{.Config.User}}' tracker:ci)
+          echo "Image user: $user"
+          case "$user" in ""|0|0:*|root|root:*) echo "Image must not run as root"; exit 1;; esac
+      - name: Smoke test /healthz and /readyz
+        run: |
+          docker run -d --name app -p 8080:8080 --read-only --memory 192m --cpus 0.5 tracker:ci
+          for i in $(seq 1 20); do curl -fsS http://localhost:8080/healthz && break; sleep 1; done
+          curl -fsS http://localhost:8080/healthz
+          # Without DATABASE_URL the app must report NOT ready (503), never fake readiness.
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/readyz)
+          echo "readyz without database: $code"
+          test "$code" = "503"
+          docker logs app
+          docker rm -f app
+      - name: Trivy image scan
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" image \
+            --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress tracker:ci
