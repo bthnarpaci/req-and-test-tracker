@@ -58,7 +58,26 @@ Design decisions:
 - **Test runs:** record pass/fail and the actual result per step. Run history shows a status per run.
 - **Sprints:** create and edit, with state *planned → active → completed*. Add or remove requirements (only from the same project; a completed sprint is locked). The sprint list shows how many requirements are verified, failed and waiting.
 - **Sprint board:** requirements grouped into *Waiting for Tests / Verified / Failed* columns.
-- **Live refresh:** every 5 seconds the page checks a cheap change marker (`GET /api/projects/:id/version`) and redraws only if something changed. It does not redraw while you are typing or have a form open.
+- **Live refresh:** every 5 seconds the page checks a cheap change marker (`GET /api/projects/:id/version`) and redraws only if something changed. It does not redraw while you are typing, have a form open or are waiting for the AI assistant.
+- **AI assistant (optional):** see [AI assistant](#ai-assistant) below.
+
+## AI assistant
+
+The app can use the VibeHub AI gateway (an OpenAI-compatible endpoint) for three helpers. The AI only **suggests**: every suggestion is stored as *pending* and changes nothing until a person with the right role accepts it, edits and accepts it, or rejects it.
+
+| Helper | Who can use it | Where | On accept |
+|--------|----------------|-------|-----------|
+| Draft test cases | QA | Requirement detail → **Draft tests with AI** | Up to 3 drafts per request. Accepting one creates a normal test case with its ordered steps. |
+| Sprint summary | PM | Sprint board → **AI sprint summary** | Short summary plus risks. Accepting it saves it on the sprint and it is shown on the board. |
+| Priority suggestions | BA | Requirements list → **Suggest priorities** (respects the epic filter) | Each suggestion changes one requirement's priority. Only real changes are suggested, each with a reason. |
+
+Safeguards:
+- The AI is **off unless the gateway is enabled** for the service. When it is off, the buttons are hidden and the AI endpoints return 503; the rest of the app works the same.
+- Role checks run before any AI call. Requests are throttled per target (15 s) and the number of pending suggestions is capped.
+- Model output is parsed as JSON and validated (allowed fields, lengths, priority values, known requirement ids). Unusable output is answered with 502 and nothing is stored.
+- Project data is sent to the model as data, with instructions to ignore any instructions inside it. Only the needed fields are sent.
+- The API key is read from the environment, never logged and never sent to the browser. Logs contain only the HTTP status and model name.
+- Who accepted or rejected each suggestion, when, and whether it was edited is recorded in the `ai_suggestions` table.
 
 ## Run locally
 
@@ -108,7 +127,11 @@ Integration tests are protected so they cannot wipe real data:
 | `DATABASE_URL` | none | **Required.** On VibeHub it is injected by the linked `postgres` component. Do not set it by hand there. |
 | `PORT` | `8080` | Must match the Dockerfile `EXPOSE` and the VibeHub service port |
 | `DB_POOL_MAX` | `5` | Postgres connections per replica |
-| `SHUTDOWN_TIMEOUT_MS` | `10000` | Grace period for draining connections on `SIGTERM` |
+| `SHUTDOWN_TIMEOUT_MS` | `20000` | Grace period for draining connections on `SIGTERM` (20 s, as the course requires) |
+| `VK_LLM_API_KEY` | none | AI gateway key. **Injected by VibeHub** when AI is enabled for the service; never set it in code or commit it. |
+| `VK_LLM_BASE_URL` | none | AI gateway base URL, injected by VibeHub. The app adds `/v1`. |
+| `VK_AVAILABLE_LLM_MODELS` | none | JSON array of allowed models, injected by VibeHub |
+| `LLM_MODEL` | first allowed model | Optional; used only if it is in `VK_AVAILABLE_LLM_MODELS` |
 
 There are no secrets in the code or in the image. `.env` is git-ignored, and `.env.example` contains placeholders only.
 
@@ -119,7 +142,7 @@ There are no secrets in the code or in the image. `.env` is git-ignored, and `.e
 | `GET /healthz` | Liveness check: the process is up. No auth, no database check. |
 | `GET /readyz` | Readiness check: `DATABASE_URL` is set, migrations are done and `SELECT 1` succeeds. Returns 503 while shutting down. |
 
-- **Graceful shutdown:** on `SIGTERM` the app reports not ready, stops accepting connections, lets in-flight requests finish, closes the database pool and exits.
+- **Graceful shutdown:** on `SIGTERM` the app reports not ready, stops accepting connections, lets in-flight requests finish (up to `SHUTDOWN_TIMEOUT_MS`, default 20 s), closes the database pool and exits.
 - **Stateless:** no sessions, uploads or caches on disk; it is safe to run several replicas. The container also runs with a read-only root filesystem (checked in CI).
 - **Resource limits:** set these in VibeHub service settings. Suggested values: CPU request `50m` / limit `500m`; memory request `96Mi` / limit `192Mi`. The image caps the V8 heap at 96 MB (`NODE_OPTIONS=--max-old-space-size=96`) so Node stays under the memory limit. The same limits are set in `docker-compose.yml` for local runs.
 
@@ -152,6 +175,7 @@ There are no secrets in the code or in the image. `.env` is git-ignored, and `.e
 2. Set the resource limits above in the service settings.
 3. Commit and push to `main`, then build and deploy the service. VibeHub builds from the `main` branch on GitHub.
 4. Check `https://requirement-and-test-tracker.okan-uni.atptech.services/readyz`. It should return `{"status":"ready"}`.
+5. **Optional, AI assistant:** a project maintainer enables AI for the service with a budget, then the service is rebuilt and deployed so the `VK_LLM_*` variables are injected. `GET /api/meta` then reports `"ai": {"enabled": true}`.
 
 ## Project layout
 
@@ -164,10 +188,11 @@ src/
   http.js              errors, role middleware, permission guard
   domain/              pure logic: status rules, roles, validation
   services/            status loading (batched queries)
-  routes/              projects+epics, requirements, tests (cases/steps/runs), sprints
+  routes/              projects+epics, requirements, tests (cases/steps/runs), sprints, ai
+  ai/                  AI gateway client (timeouts, retries) and prompt/output validation
 public/                single-page UI (index.html, app.js, styles.css)
-test/unit/             status rules, validation, roles
-test/integration/      full API against Postgres
+test/unit/             status rules, validation, roles, AI output parsing and config
+test/integration/      full API against Postgres (the AI tests use a fake AI client)
 ```
 
 ## AI usage log
@@ -183,3 +208,5 @@ AI was used as a coding assistant. A human team member reviewed and decided ever
 | 2026-12-13 | Claude Code (Claude Opus 5.5) | CI image scan failed with 27 Alpine and 84 Node HIGH/CRITICAL findings. Trivy showed all of them came from the base image (Alpine 3.21.3 packages, plus npm and corepack under `/usr/local/lib/node_modules`) and none from app dependencies. Fix: moved to `node:22.24.0-alpine3.25` pinned by digest, and removed the unused package managers from the runtime stage. Trivy settings were not changed. | The new base image scanned alone has 0 OS findings, but still 35 inside npm. A simulated final filesystem (base minus package managers, plus the app's `node_modules`) scanned with the same Trivy settings shows 0 HIGH/CRITICAL; 83 Node packages including `express` and `pg` were scanned. Tests and `npm audit` pass. Final check is the CI image scan. |
 
 *Add a row for each later AI-assisted change: what was asked, what was accepted or changed, and how it was verified.*
+| 2026-12-13 | GitHub Actions | CI for commit `2efdea3` (new base image) | Run 49090022549 passed: tests, `npm audit`, Trivy filesystem and image scans with 0 HIGH/CRITICAL, non-root check and smoke test. |
+| 2026-12-13 | Claude Code (Claude Opus 5.5) | Raised the default graceful-shutdown period to 20 s (`SHUTDOWN_TIMEOUT_MS`). Added the optional AI assistant: test case drafts, sprint summary and priority suggestions through the VibeHub AI gateway, each stored as a pending suggestion that a person accepts, edits or rejects. | AI output is validated before it is stored; role checks, throttling and pending caps run before any AI call. Integration tests use a fake AI client, so no real model is called in CI. Full suite 98/98 passes against a local PostgreSQL 16 container; `npm audit` finds 0 vulnerabilities. The UI was syntax-checked but not yet tried against the real gateway. |

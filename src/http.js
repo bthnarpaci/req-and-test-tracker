@@ -39,6 +39,10 @@ function errorMiddleware(log) {
     if (err instanceof ValidationError || err instanceof HttpError) {
       return res.status(err.status).json({ error: err.message, details: err.details });
     }
+    if (err && (err.name === 'AiError' || err.name === 'AiOutputError')) {
+      if (err.name === 'AiOutputError') log.error(`[ai] unusable model output: ${err.message}`);
+      return res.status(err.status).json({ error: err.message });
+    }
     if (err && err.type === 'entity.parse.failed') {
       return res.status(400).json({ error: 'Malformed JSON body' });
     }
