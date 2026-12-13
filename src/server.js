@@ -18,7 +18,7 @@ const state = {
 // Never log the key — only whether AI is on and which model was picked.
 log.info(aiConfig.enabled
   ? `[startup] AI assistant enabled (model ${aiConfig.model})`
-  : '[startup] AI assistant disabled (VK_LLM_* not set): AI features are hidden');
+  : `[startup] AI assistant disabled: ${aiConfig.disabledReason}. AI features are hidden`);
 
 if (!state.pool) {
   log.warn('[startup] DATABASE_URL is not set: /readyz will report not ready and the API returns 503. ' +

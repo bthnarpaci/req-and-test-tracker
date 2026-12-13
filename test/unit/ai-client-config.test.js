@@ -39,6 +39,16 @@ test.describe('loadAiConfig', () => {
     assert.equal(loadAiConfig(env({ VK_AVAILABLE_LLM_MODELS: 'not json' })).enabled, false);
   });
 
+  test.it('says why AI is off without revealing any value', () => {
+    assert.match(loadAiConfig({}).disabledReason, /VK_LLM_API_KEY is not set/);
+    assert.match(loadAiConfig(env({ VK_LLM_BASE_URL: '' })).disabledReason, /VK_LLM_BASE_URL is not set/);
+    // The live case seen on VibeHub: key and URL present, model list empty.
+    const empty = loadAiConfig(env({ VK_AVAILABLE_LLM_MODELS: '[]' }));
+    assert.match(empty.disabledReason, /VK_AVAILABLE_LLM_MODELS has no usable model/);
+    assert.ok(!empty.disabledReason.includes(empty.apiKey));
+    assert.equal(loadAiConfig(env()).disabledReason, null);
+  });
+
   test.it('normalises the base URL to end with /v1 exactly once', () => {
     assert.equal(loadAiConfig(env()).baseUrl, 'https://gateway.example/v1');
     assert.equal(loadAiConfig(env({ VK_LLM_BASE_URL: 'https://g.example/v1/' })).baseUrl, 'https://g.example/v1');

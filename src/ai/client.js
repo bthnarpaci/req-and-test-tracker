@@ -32,7 +32,12 @@ function loadAiConfig(env = process.env) {
   const models = parseModels(env.VK_AVAILABLE_LLM_MODELS);
   const preferred = env.LLM_MODEL && models.includes(env.LLM_MODEL) ? env.LLM_MODEL : null;
   const model = preferred || models[0] || null;
-  return { enabled: Boolean(apiKey && baseUrl && model), apiKey, baseUrl, models, model };
+  // Why AI is off, for the startup log. Names variables only, never values.
+  let disabledReason = null;
+  if (!apiKey) disabledReason = 'VK_LLM_API_KEY is not set (AI gateway not enabled for this service)';
+  else if (!baseUrl) disabledReason = 'VK_LLM_BASE_URL is not set';
+  else if (!model) disabledReason = 'VK_AVAILABLE_LLM_MODELS has no usable model (empty list or not a JSON array)';
+  return { enabled: !disabledReason, disabledReason, apiKey, baseUrl, models, model };
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
